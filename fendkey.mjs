@@ -9,9 +9,9 @@ import { parseArgs } from "node:util";
 
 // src/commands.ts
 import { randomUUID as randomUUID2 } from "node:crypto";
-import { appendFile, mkdir, readdir as readdir3, readFile as readFile4, rm as rm2, writeFile as writeFile2 } from "node:fs/promises";
+import { appendFile, mkdir, readdir as readdir3, readFile as readFile4, rm as rm2, stat as stat3, writeFile as writeFile2 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { basename as basename3, dirname as dirname4, join as join4, relative, sep } from "node:path";
+import { basename as basename4, dirname as dirname4, join as join4, relative, sep } from "node:path";
 
 // ../../packages/core/src/keys.ts
 import { Buffer as Buffer2 } from "node:buffer";
@@ -703,13 +703,20 @@ var addresses = {
   firecrawl: [{ name: "FIRECRAWL_API_URL", value: PROXY, readBy: ["@mendable/firecrawl-js", "firecrawl", "py:firecrawl"] }],
   resend: [{ name: "RESEND_BASE_URL", value: PROXY, readBy: ["resend"] }, { name: "RESEND_API_URL", value: PROXY, readBy: ["py:resend"] }]
 };
+var commandLines = {
+  cloudflare: { command: "wrangler", reads: ["CLOUDFLARE_API_TOKEN", "CF_API_TOKEN"], address: { name: "CLOUDFLARE_API_BASE_URL", value: `${PROXY}/client/v4` } },
+  supabase: { command: "supabase", reads: ["SUPABASE_ACCESS_TOKEN"], address: null },
+  stripe: { command: "stripe", reads: ["STRIPE_API_KEY"], address: null },
+  github: { command: "gh", reads: ["GH_TOKEN", "GITHUB_TOKEN"], address: null },
+  vercel: { command: "vercel", reads: ["VERCEL_TOKEN"], address: null }
+};
 function plugOf(service, custom = null) {
   const from = service === "aws" ? "https://*.amazonaws.com" : getService(service, custom).origin;
   return { from, to: PROXY, env: (addresses[service] ?? []).map(({ name, value }) => ({ name, value })) };
 }
 
 // ../../packages/core/src/prompt.ts
-var CLI_VERSION = "1.3.0";
+var CLI_VERSION = "1.4.0";
 var COMMAND = `npx -y https://fendkey.com/cli-${CLI_VERSION}.tgz`;
 var TOOL_PAGE = { fr: "https://fendkey.com/fr/outil/", en: "https://fendkey.com/tool/" };
 var TOOL_CODE = "https://fendkey.com/cli-source.txt";
@@ -790,6 +797,11 @@ ${rows.join("\n")}
 - Stripe in JavaScript: \`new Stripe(key, { host: "${new URL(PROXY).host}" })\`.
 - AWS: the FendKey key is the access key id, and the secret can be any text. Set the client's endpoint to ${PROXY}, and \`forcePathStyle: true\` for S3.
 - \`custom\`: an API that the owner described in FendKey. The key does not say which one: ask them.
+
+Command lines read the same keys, and most only talk to their own service:
+
+- Wrangler needs \`${commandLines.cloudflare.address.name}=${commandLines.cloudflare.address.value}\` beside the key. It cannot send the files of a site (Pages, or a Worker with assets) with a FendKey key: that takes the real one.
+- ${Object.values(commandLines).filter(({ address }) => !address).map(({ command }) => `\`${command}\``).join(", ")}: they do not work with a FendKey key. Call the API of the service instead, or ask the owner.
 
 Requests go over HTTPS, from a server or a computer. Streamed answers work. WebSockets do not, nor do calls from a web page.
 
@@ -1054,6 +1066,8 @@ function createApi({ baseUrl, getToken, onSignedOut, prove, sign, held, ownerKey
     keyActivity: async (id, before) => (await json("GET", `/keys/${id}/activity${page(before)}`)).activity,
     /** The hours of a key with calls, in order. `from` and `to` in milliseconds, 92 days apart at most. */
     keyUsage: async (id, from, to) => (await json("GET", `/keys/${id}/usage?from=${from}&to=${to}`)).hours,
+    /** The same for all of the keys together. */
+    usage: async (from, to) => (await json("GET", `/usage?from=${from}&to=${to}`)).hours,
     activity: async (before) => (await json("GET", `/activity${page(before)}`)).activity,
     services: async () => (await json("GET", "/services")).services,
     presets: async () => (await json("GET", "/services")).presets,
@@ -1072,8 +1086,8 @@ function createApi({ baseUrl, getToken, onSignedOut, prove, sign, held, ownerKey
 }
 
 // src/elsewhere.ts
-import { readFile as readFile2 } from "node:fs/promises";
-import { join as join2 } from "node:path";
+import { readFile as readFile3 } from "node:fs/promises";
+import { join as join3 } from "node:path";
 
 // src/env-file.ts
 import { randomUUID } from "node:crypto";
@@ -1109,13 +1123,14 @@ function removeVariables(text, names) {
 var ENV_FILE = /^\.(env|dev\.vars)(\.[\w-]+)*$/;
 var TEMPLATE = /\.(example|sample|template|dist|defaults?)$/;
 var SKIPPED = /* @__PURE__ */ new Set(["node_modules", "Library", "AppData", "vendor", "dist", "build", "Pods"]);
+var isEnvFile = (name) => ENV_FILE.test(name) && !TEMPLATE.test(name);
 async function findEnvFiles(paths) {
   const found = /* @__PURE__ */ new Set();
   const walk = async (folder) => {
     const entries = await readdir(folder, { withFileTypes: true }).catch(() => []);
     await Promise.all(entries.map(async (entry) => {
       const path = join(folder, entry.name);
-      if (entry.isFile() && ENV_FILE.test(entry.name) && !TEMPLATE.test(entry.name)) found.add(path);
+      if (entry.isFile() && isEnvFile(entry.name)) found.add(path);
       if (entry.isDirectory() && !entry.name.startsWith(".") && !SKIPPED.has(entry.name)) await walk(path);
     }));
   };
@@ -1145,7 +1160,71 @@ async function openForUpdate(path) {
 }
 
 // src/plan.ts
-import { basename as basename2, dirname as dirname2 } from "node:path";
+import { basename as basename3, dirname as dirname3 } from "node:path";
+
+// src/project.ts
+import { readdir as readdir2, readFile as readFile2, stat as stat2 } from "node:fs/promises";
+import { basename as basename2, dirname as dirname2, join as join2 } from "node:path";
+var SOURCE = /\.(?:[cm]?[jt]sx?|py|vue|svelte|astro)$/;
+var SCRIPT = /\.(?:sh|bash|zsh)$|^(?:package\.json|Makefile|wrangler\.(?:toml|jsonc?))$/;
+var WRANGLER = /^wrangler\.(?:toml|jsonc?)$/;
+var SKIPPED2 = /* @__PURE__ */ new Set(["node_modules", "Library", "vendor", "dist", "build", "Pods", "venv", "env", "__pycache__", "coverage"]);
+var MAX_FILES = 3e3;
+var MAX_BYTES = 5e5;
+var MAX_LINE = 2e3;
+var JS_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"'\n]+)["']/g;
+var PYTHON_IMPORT = /^\s*(?:from|import)\s+([\w.]+)/gm;
+var SITE_SETTINGS = /^\s*\[(?:[\w.-]+\.)?(?:assets|site)\]|^\s*(?:assets|site)\s*=|pages_build_output_dir|"(?:assets|site)"\s*:/m;
+var SITE_COMMAND = /\bwrangler(?:@[^\s"'`]+)?["'`]?[\s,]+["'`]?pages\b|\bwrangler\b[^\n]{0,300}--(?:assets|site)\b/;
+var SITE_FRAMEWORK = /"(?:nuxt|nitro|nitropack|vinext|@(?:opennextjs|astrojs|react-router|remix-run)\/cloudflare|@cloudflare\/(?:vite-plugin|next-on-pages|kv-asset-handler)|@sveltejs\/adapter-cloudflare(?:-workers)?)"\s*:/;
+var launch = (command) => new RegExp(
+  `(?:^\\s*|["'\`]|[;&|(]\\s*|=\\S{0,200}\\s+|\\b(?:npx|bunx|exec|dlx|yarn|pnpm|sudo|then|do)\\b[^\\n;&|]{0,40}?[\\s"'\`])(?:[^\\s"'\`]{0,200}/)?${command}(?:@[^\\s"'\`]{1,40})?(?:["'\`]\\s*,|\\s+(?!(?:as|in|is|of|and|or|if|else|from|instanceof)\\b)[a-z-])`
+);
+var isSource = ({ file }) => SOURCE.test(file);
+async function readProject(envFile) {
+  const sources = [];
+  let left = MAX_FILES;
+  const walk = async (folder) => {
+    const entries = await readdir2(folder, { withFileTypes: true }).catch(() => []);
+    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
+      const path = join2(folder, entry.name);
+      if (entry.isDirectory() && !entry.name.startsWith(".") && !SKIPPED2.has(entry.name)) await walk(path);
+      if (!entry.isFile() || !(SOURCE.test(entry.name) || SCRIPT.test(entry.name)) || --left < 0) continue;
+      if (((await stat2(path).catch(() => null))?.size ?? Infinity) > MAX_BYTES) continue;
+      sources.push({ file: path, text: await readFile2(path, "utf8").catch(() => "") });
+    }
+  };
+  await walk(dirname2(envFile));
+  const libraries = /* @__PURE__ */ new Set();
+  for (const { file, text } of sources) {
+    if (!SOURCE.test(file)) continue;
+    const python = file.endsWith(".py");
+    for (const [, name = ""] of text.matchAll(python ? PYTHON_IMPORT : JS_IMPORT)) {
+      libraries.add(python ? `py:${name}` : name.split("/").slice(0, name.startsWith("@") ? 2 : 1).join("/"));
+    }
+  }
+  const lines = (wanted, matches) => sources.flatMap(({ file, text }) => {
+    if (!text.includes(wanted)) return [];
+    return text.split("\n").flatMap((line, i) => matches(line) ? [{ file, line: i + 1 }] : []);
+  });
+  const settings = sources.filter(({ file }) => WRANGLER.test(basename2(file)));
+  return {
+    libraries,
+    complete: left >= 0,
+    find: (wanted) => lines(wanted, (line) => line.includes(wanted)),
+    runs(command) {
+      const pattern = launch(command);
+      const places = lines(command, (line) => line.length <= MAX_LINE && pattern.test(line));
+      return command === "wrangler" ? [...places, ...settings.map(({ file }) => ({ file, line: 1 }))] : places;
+    },
+    wrangler: {
+      beside: settings.some(({ file }) => dirname2(file) === dirname2(envFile)),
+      sendsFiles: settings.some(({ text }) => SITE_SETTINGS.test(text)) || sources.some(({ file, text }) => SITE_COMMAND.test(text) || basename2(file) === "package.json" && SITE_FRAMEWORK.test(text))
+    }
+  };
+}
+
+// src/plan.ts
 var DEAF = {
   gemini: ["@ai-sdk/google", "@google/generative-ai", "py:google.generativeai"],
   groq: ["@ai-sdk/groq"],
@@ -1156,9 +1235,10 @@ function planFile(file, text, project) {
   const plan = {
     file,
     text,
-    project: basename2(dirname2(file)),
+    project: basename3(dirname3(file)),
     ready: [],
     needsCode: [],
+    kept: [],
     inApp: [],
     exposed: [],
     others: [],
@@ -1183,14 +1263,45 @@ function planFile(file, text, project) {
     }
     const { service } = secret;
     const written = secret.custom ? [] : project.find(new URL(getService(service, null).origin).host);
-    const found = { ...variable, ...secret, places: written.length ? written : project.find(variable.name) };
     const uses = (libraries = []) => libraries.some((library) => project.libraries.has(library));
+    const named2 = project.find(variable.name);
+    const found = {
+      ...variable,
+      ...secret,
+      places: written.length ? written : named2,
+      written: written.length > 0 || service === "cloudflare" && uses(["cloudflare", "py:cloudflare"])
+    };
     const addresses2 = (addresses[service] ?? []).filter(({ readBy }) => uses(readBy));
-    if (comesInTwoParts(service)) plan.inApp.push(found);
-    else if (isPublicName(variable.name)) plan.exposed.push(found);
-    else if (addresses2.length && project.complete && !uses(DEAF[service]) && !written.length && !addresses2.some((address) => variables.some(({ name, value }) => name === address.name && value !== address.value))) {
+    const isFree = ({ name, value }) => !variables.some((other) => other.name === name && other.value !== value);
+    const add = (lines) => {
+      for (const { name, value } of lines) if (![...variables, ...plan.added].some((other) => other.name === name)) plan.added.push({ name, value, service });
+    };
+    if (comesInTwoParts(service)) {
+      plan.inApp.push(found);
+      continue;
+    }
+    if (isPublicName(variable.name)) {
+      plan.exposed.push(found);
+      continue;
+    }
+    const line = commandLines[service];
+    const runs = line ? project.runs(line.command) : [];
+    const isRead = line?.reads.includes(variable.name);
+    if (line && runs.length && (isRead || named2.some(({ file: script }) => runs.some((place) => place.file === script)))) {
+      found.command = { name: line.command, address: line.address, places: runs };
+      const inCode = found.written || named2.some(isSource);
+      if (line.address ? project.wrangler.sendsFiles : !inCode) plan.kept.push(found);
+      else if (!line.address || !isFree(line.address)) plan.needsCode.push(found);
+      else {
+        const alone = isRead && project.complete && !inCode && project.wrangler.beside && /^\.env(\.local)?$/.test(basename3(file));
+        (alone ? plan.ready : plan.needsCode).push(found);
+        if (isRead) add([line.address]);
+      }
+      continue;
+    }
+    if (addresses2.length && project.complete && !uses(DEAF[service]) && !written.length && addresses2.every(isFree)) {
       plan.ready.push(found);
-      for (const { name, value } of addresses2) if (![...variables, ...plan.added].some((other) => other.name === name)) plan.added.push({ name, value });
+      add(addresses2);
     } else plan.needsCode.push(found);
   }
   return plan;
@@ -1214,10 +1325,10 @@ function* textsOf(value, name = "") {
 var isKey = (found) => found !== null && found !== "other" && isServiceName(found.service);
 async function findElsewhere(root) {
   const read = async (path, parse) => {
-    const file = join2(root, path);
+    const file = join3(root, path);
     const keys = /* @__PURE__ */ new Map();
     try {
-      for (const { name, value } of parse(await readFile2(file, "utf8"))) {
+      for (const { name, value } of parse(await readFile3(file, "utf8"))) {
         const found2 = detectSecret(name, value);
         if (isKey(found2)) keys.set(name, labelOf(found2));
       }
@@ -1234,46 +1345,6 @@ async function findElsewhere(root) {
     }))
   ]);
   return found.filter(({ keys }) => keys.length);
-}
-
-// src/project.ts
-import { readdir as readdir2, readFile as readFile3, stat as stat2 } from "node:fs/promises";
-import { dirname as dirname3, join as join3 } from "node:path";
-var SOURCE = /\.(?:[cm]?[jt]sx?|py|vue|svelte|astro)$/;
-var SKIPPED2 = /* @__PURE__ */ new Set(["node_modules", "Library", "vendor", "dist", "build", "Pods", "venv", "env", "__pycache__", "coverage"]);
-var MAX_FILES = 3e3;
-var MAX_BYTES = 5e5;
-var JS_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"'\n]+)["']/g;
-var PYTHON_IMPORT = /^\s*(?:from|import)\s+([\w.]+)/gm;
-async function readProject(envFile) {
-  const sources = [];
-  let left = MAX_FILES;
-  const walk = async (folder) => {
-    const entries = await readdir2(folder, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries.sort((a, b) => a.name.localeCompare(b.name))) {
-      const path = join3(folder, entry.name);
-      if (entry.isDirectory() && !entry.name.startsWith(".") && !SKIPPED2.has(entry.name)) await walk(path);
-      if (!entry.isFile() || !SOURCE.test(entry.name) || --left < 0) continue;
-      if (((await stat2(path).catch(() => null))?.size ?? Infinity) > MAX_BYTES) continue;
-      sources.push({ file: path, text: await readFile3(path, "utf8").catch(() => "") });
-    }
-  };
-  await walk(dirname3(envFile));
-  const libraries = /* @__PURE__ */ new Set();
-  for (const { file, text } of sources) {
-    const python = file.endsWith(".py");
-    for (const [, name = ""] of text.matchAll(python ? PYTHON_IMPORT : JS_IMPORT)) {
-      libraries.add(python ? `py:${name}` : name.split("/").slice(0, name.startsWith("@") ? 2 : 1).join("/"));
-    }
-  }
-  return {
-    libraries,
-    complete: left >= 0,
-    find: (wanted) => sources.flatMap(({ file, text }) => {
-      if (!text.includes(wanted)) return [];
-      return text.split("\n").flatMap((line, i) => line.includes(wanted) ? [{ file, line: i + 1 }] : []);
-    })
-  };
 }
 
 // src/words.ts
@@ -1299,12 +1370,17 @@ Sans dossier, FendKey cherche dans tout ton dossier personnel. Aucune valeur n\u
   searching: "Recherche en cours\u2026",
   only: (folder) => `Seulement ici : ${folder}`,
   needsCode: "une adresse \xE0 changer dans le code",
+  needsLine: (command) => `une ligne \xE0 donner aussi \xE0 ${command}`,
+  commandStops: (command) => `la commande ${command} ne marche qu\u2019avec la vraie cl\xE9 : avec la cl\xE9 FendKey, elle s\u2019arr\xEAtera`,
+  keptForSite: "laiss\xE9e telle quelle : Wrangler envoie ici les fichiers d\u2019un site, et il lui faut la vraie cl\xE9 pour \xE7a",
+  keptForCommand: (command) => `laiss\xE9e telle quelle : la commande ${command} ne marche qu\u2019avec la vraie cl\xE9`,
   inApp: "\xE0 ajouter depuis l\u2019app",
   exposed: "visible par tous dans ton site ou ton app : \xE0 remplacer chez le fournisseur",
   alreadyDone: (n) => `${many(n, "cl\xE9")} d\xE9j\xE0 sous contr\xF4le`,
   others: (names) => `hors FendKey : ${names}`,
   elsewhere: "Aussi trouv\xE9, hors de tes projets. FendKey n\u2019y touche pas : ajoute ces cl\xE9s depuis l\u2019app, puis efface-les d\u2019ici.",
   summary: (files, ready, code) => `${many(files, "fichier")} : ${many(ready, "cl\xE9")} \xE0 prot\xE9ger tout de suite, ${code} avec un changement dans le code.`,
+  lookAbove: (names, folder) => `Le dossier au-dessus contient ${names} : ${folder}. Si c\u2019est le m\xEAme projet, cherche l\xE0.`,
   untouched: "Rien n\u2019a \xE9t\xE9 modifi\xE9 ni envoy\xE9.",
   nothingHere: "Aucune cl\xE9 \xE0 prot\xE9ger automatiquement ici.",
   keepRights: "Chaque cl\xE9 garde les droits qu\u2019elle a aujourd\u2019hui. Tu pourras la geler et resserrer ses droits depuis l\u2019app.",
@@ -1325,14 +1401,21 @@ Sans dossier, FendKey cherche dans tout ton dossier personnel. Aucune valeur n\u
     if (custom) return `${change}, seulement l\xE0 o\xF9 cette cl\xE9 sert : la cl\xE9 publique garde l\u2019adresse d\u2019origine`;
     return service === "stripe" ? `${change} (en JavaScript : new Stripe(cl\xE9, { host: "${new URL(to).host}" }))` : change;
   },
+  passLine: (command, line) => `${command} a besoin de la ligne ${line}. Le script qui lui donne la cl\xE9 doit la lui donner aussi`,
+  noSiteFiles: "Wrangler ne peut pas envoyer les fichiers d\u2019un site (Pages, ou un Worker avec des fichiers) avec une cl\xE9 FendKey. Pour \xE7a, il lui faut la vraie cl\xE9.",
   afterwards: "Ensuite :",
-  after: (backups) => [
+  after: (backups, codeChanged) => [
     "Relance chaque projet et v\xE9rifie qu\u2019il r\xE9pond.",
     `Un projet ne marche plus ? Ceci remet tout comme avant : ${COMMAND} undo`,
-    "Mets les m\xEAmes valeurs chez ton h\xE9bergeur : il garde encore les vraies cl\xE9s.",
+    `Un site d\xE9j\xE0 en ligne garde tes vraies cl\xE9s et continue de marcher : ne change rien chez ton h\xE9bergeur maintenant. ${codeChanged ? "Mais si l\u2019adresse a chang\xE9 dans son code, sa prochaine mise en ligne devra apporter ensemble ce nouveau code et la cl\xE9 FendKey. Jamais l\u2019un sans l\u2019autre." : "Le jour o\xF9 tu veux le faire passer par FendKey, mets-y ensemble la cl\xE9 FendKey et la ligne d\u2019adresse ajout\xE9e au .env. Jamais la cl\xE9 seule."}`,
     `Quand tout marche, efface la sauvegarde, qui contient tes vraies cl\xE9s : ${COMMAND} clean   (${backups})`
   ],
-  copyLeft: (days) => `Attention : une copie de tes vraies cl\xE9s est encore sur cet ordinateur${days > 0 ? `, depuis ${many(days, "jour")}` : ""}. Si tes projets marchent, efface-la : ${COMMAND} clean`,
+  copiesElsewhere: "Ces fichiers contiennent encore une des vraies cl\xE9s que tu viens de prot\xE9ger. S\u2019ils ne servent plus, efface-les :",
+  gained: (shared) => `Ce que tu y gagnes : tu peux geler ces cl\xE9s depuis ton t\xE9l\xE9phone, tu es pr\xE9venu si l\u2019une sert depuis un nouvel endroit, et ton historique montre \xE0 quoi elles servent.${shared ? " Les projets qui partageaient une vraie cl\xE9 ont maintenant chacun la leur : en geler une n\u2019arr\xEAte pas les autres." : ""}`,
+  copyLeft: "Attention : une copie de tes vraies cl\xE9s est encore sur cet ordinateur. Elle vient de :",
+  day: (date) => `le ${date.toLocaleDateString("fr-FR", { day: "numeric", month: "long", year: "numeric" })}`,
+  more: (n) => `et ${many(n, "autre")}`,
+  copyErase: `Si ces projets marchent, efface-la : ${COMMAND} clean`,
   // The owner's yes.
   typeCode: (code) => `Dans l\u2019app FendKey, touche \xAB Relier un ordinateur \xBB et tape ce code : ${code}`,
   codeLasts: "Il est valable 15 minutes. Ne le donne \xE0 personne d\u2019autre.",
@@ -1357,7 +1440,7 @@ Sans dossier, FendKey cherche dans tout ton dossier personnel. Aucune valeur n\u
   stillCut: (n) => `${many(n, "cl\xE9 reste gel\xE9e", "cl\xE9s restent gel\xE9es")}, comme avant. \xC7a se d\xE9g\xE8le depuis l\u2019app.`,
   notReplaced: (n) => `${many(n, "cl\xE9 n\u2019a pas \xE9t\xE9 remplac\xE9e", "cl\xE9s n\u2019ont pas \xE9t\xE9 remplac\xE9es")} : inconnue de ton compte, ou FendKey n\u2019a pas r\xE9pondu. Relance la commande pour finir.`,
   unwritten: (files, recovery) => `Impossible d\u2019\xE9crire : ${files}. Les nouvelles cl\xE9s sont dans ${recovery}`,
-  tellHost: "Mets les nouvelles valeurs chez ton h\xE9bergeur, puis relance tes projets.",
+  tellHost: "Un site en ligne se sert d\u2019une de ces cl\xE9s FendKey ? Mets la nouvelle chez ton h\xE9bergeur tout de suite : l\u2019ancienne y est d\xE9j\xE0 refus\xE9e. S\u2019il a ta vraie cl\xE9, ne change rien. Puis relance tes projets.",
   noBackup: "Aucune sauvegarde : il n\u2019y a rien \xE0 remettre.",
   undoAsk: (n) => `Remettre les vraies cl\xE9s dans ${many(n, "fichier")} ?`,
   undone: (keys, files) => `${many(keys, "vraie cl\xE9 remise", "vraies cl\xE9s remises")} dans ${many(files, "fichier")}. Relance tes projets.`,
@@ -1367,7 +1450,7 @@ Sans dossier, FendKey cherche dans tout ton dossier personnel. Aucune valeur n\u
   nothingToUndo: "Ces fichiers contiennent d\xE9j\xE0 tes vraies cl\xE9s.",
   cleanAsk: (n) => `${many(n, "sauvegarde contient", "sauvegardes contiennent")} tes vraies cl\xE9s. FendKey ne te les remontrera jamais : apr\xE8s \xE7a, plus de retour en arri\xE8re. Effacer ?`,
   cleanHow: `Pour effacer, une fois que la personne l\u2019a demand\xE9 : ${COMMAND} clean --yes`,
-  cleaned: "Sauvegardes effac\xE9es. Tes vraies cl\xE9s ne sont plus dans tes projets.",
+  cleaned: "Sauvegardes effac\xE9es. FendKey ne garde plus aucune vraie cl\xE9 sur cet ordinateur.",
   refused: (code) => `FendKey a refus\xE9 (${code}).`,
   errors: {
     offline: "FendKey ne r\xE9pond pas. V\xE9rifie ta connexion.",
@@ -1402,12 +1485,17 @@ Without a folder, FendKey looks in your whole home folder. No value is ever show
   searching: "Looking\u2026",
   only: (folder) => `Only here: ${folder}`,
   needsCode: "an address to change in the code",
+  needsLine: (command) => `a line to give to ${command} too`,
+  commandStops: (command) => `the ${command} command only works with the real key: with the FendKey key, it will stop`,
+  keptForSite: "left as it is: Wrangler sends the files of a site here, and needs the real key for that",
+  keptForCommand: (command) => `left as it is: the ${command} command only works with the real key`,
   inApp: "to add from the app",
   exposed: "visible to everyone in your site or app: replace it at the provider",
   alreadyDone: (n) => `${many(n, "key")} already under control`,
   others: (names) => `not for FendKey: ${names}`,
   elsewhere: "Also found, outside your projects. FendKey leaves these alone: add them from the app, then erase them here.",
   summary: (files, ready, code) => `${many(files, "file")}: ${many(ready, "key")} to protect right away, ${code} with a change in the code.`,
+  lookAbove: (names, folder) => `The folder above holds ${names}: ${folder}. If it is the same project, look there.`,
   untouched: "Nothing was changed or sent.",
   nothingHere: "No key to protect automatically here.",
   keepRights: "Each key keeps the rights it has today. You can freeze it and narrow its rights from the app.",
@@ -1428,14 +1516,21 @@ Without a folder, FendKey looks in your whole home folder. No value is ever show
     if (custom) return `${change}, only where this key is used: the public key keeps the original address`;
     return service === "stripe" ? `${change} (in JavaScript: new Stripe(key, { host: "${new URL(to).host}" }))` : change;
   },
+  passLine: (command, line) => `${command} needs the line ${line}. The script that gives it the key must give it that line too`,
+  noSiteFiles: "Wrangler cannot send the files of a site (Pages, or a Worker with assets) with a FendKey key. For that, it needs the real key.",
   afterwards: "Next:",
-  after: (backups) => [
+  after: (backups, codeChanged) => [
     "Start each project again and check that it answers.",
     `A project stopped working? This puts everything back: ${COMMAND} undo`,
-    "Set the same values at your hosting provider: it still has the real keys.",
+    `A site already online keeps your real keys and keeps working: change nothing at your hosting provider now. ${codeChanged ? "But if the address changed in its code, that new code and the FendKey key must go online together next time. Never one without the other." : "The day you want it to go through FendKey, set the FendKey key there together with the address line added to the .env. Never the key alone."}`,
     `Once everything works, erase the backup, which holds your real keys: ${COMMAND} clean   (${backups})`
   ],
-  copyLeft: (days) => `Careful: a copy of your real keys is still on this computer${days > 0 ? `, ${many(days, "day")} old` : ""}. If your projects work, erase it: ${COMMAND} clean`,
+  copiesElsewhere: "These files still hold one of the real keys you just protected. If they are of no more use, erase them:",
+  gained: (shared) => `What you gain: you can freeze these keys from your phone, you are told if one is used from a new place, and your history shows what they are used for.${shared ? " Projects that shared one real key now have one each: freezing one does not stop the others." : ""}`,
+  copyLeft: "Careful: a copy of your real keys is still on this computer. It comes from:",
+  day: (date) => date.toLocaleDateString("en-US", { day: "numeric", month: "long", year: "numeric" }),
+  more: (n) => `and ${many(n, "other")}`,
+  copyErase: `If these projects work, erase it: ${COMMAND} clean`,
   typeCode: (code) => `In the FendKey app, tap "Link a computer" and type this code: ${code}`,
   codeLasts: "It is valid for 15 minutes. Give it to nobody else.",
   waiting: "Waiting for your phone\u2026",
@@ -1459,7 +1554,7 @@ Without a folder, FendKey looks in your whole home folder. No value is ever show
   stillCut: (n) => `${many(n, "key stays", "keys stay")} frozen, as before. You unfreeze from the app.`,
   notReplaced: (n) => `${many(n, "key was not replaced", "keys were not replaced")}: unknown to your account, or FendKey did not answer. Run the command again to finish.`,
   unwritten: (files, recovery) => `Could not write: ${files}. The new keys are in ${recovery}`,
-  tellHost: "Set the new values at your hosting provider, then start your projects again.",
+  tellHost: "Does a site online use one of these FendKey keys? Set the new one at your hosting provider at once: the former one is already refused there. If it has your real key, change nothing. Then start your projects again.",
   noBackup: "No backup: there is nothing to put back.",
   undoAsk: (n) => `Put the real keys back in ${many(n, "file")}?`,
   undone: (keys, files) => `${many(keys, "real key")} put back in ${many(files, "file")}. Start your projects again.`,
@@ -1469,7 +1564,7 @@ Without a folder, FendKey looks in your whole home folder. No value is ever show
   nothingToUndo: "These files already hold your real keys.",
   cleanAsk: (n) => `${many(n, "backup holds", "backups hold")} your real keys. FendKey will never show them to you again: after this, there is no way back. Erase?`,
   cleanHow: `To erase, once the person asked for it: ${COMMAND} clean --yes`,
-  cleaned: "Backups erased. Your real keys are no longer in your projects.",
+  cleaned: "Backups erased. FendKey keeps no real key on this computer any more.",
   refused: (code) => `FendKey refused (${code}).`,
   errors: {
     offline: "FendKey does not answer. Check your connection.",
@@ -1515,12 +1610,17 @@ var where = ({ file }, { places }) => {
 };
 function report(plans, { print }) {
   for (const plan of plans) {
-    const { ready, needsCode, inApp, exposed, others: others2, protectedKeys } = plan;
-    if (![ready, needsCode, inApp, exposed, others2].some((list) => list.length) && !protectedKeys) continue;
+    const { ready, needsCode, kept, inApp, exposed, others: others2, protectedKeys } = plan;
+    if (![ready, needsCode, kept, inApp, exposed, others2].some((list) => list.length) && !protectedKeys) continue;
     print();
     print(show(plan.file));
     for (const key of ready) print(`  \u2713 ${key.name}  ${labelOf(key)}`);
-    for (const key of needsCode) print(`  ~ ${key.name}  ${labelOf(key)}, ${t.needsCode}${where(plan, key)}`);
+    for (const key of needsCode) {
+      const inCode = key.written || !key.command?.address;
+      print(`  ~ ${key.name}  ${labelOf(key)}, ${inCode ? t.needsCode + where(plan, key) : t.needsLine(key.command.name) + where(plan, key.command)}`);
+      if (key.command && !key.command.address) print(`    ${t.commandStops(key.command.name)}${where(plan, key.command)}`);
+    }
+    for (const key of kept) print(`  = ${key.name}  ${labelOf(key)}, ${key.command.address ? t.keptForSite : t.keptForCommand(key.command.name)}${where(plan, key.command)}`);
     for (const key of inApp) print(`  \u2192 ${key.name}  ${labelOf(key)}, ${t.inApp}`);
     for (const { name } of exposed) print(`  ! ${name}  ${t.exposed}`);
     if (protectedKeys) print(`  \u25CF ${t.alreadyDone(protectedKeys)}`);
@@ -1528,11 +1628,27 @@ function report(plans, { print }) {
   }
 }
 async function remind({ print, home }) {
-  const oldest = (await readBackups(home)).at(-1);
-  if (!oldest) return;
-  const days = Math.floor((Date.now() - Date.parse(basename3(dirname4(oldest.path)).slice(0, 10))) / 864e5);
+  const folders = /* @__PURE__ */ new Map();
+  for (const { file, path } of await readBackups(home)) {
+    const date = new Date(basename4(dirname4(path)).replace(/T(\d+)-(\d+)-(\d+)-(\d+)Z$/, "T$1:$2:$3.$4Z"));
+    if (!folders.has(dirname4(file))) folders.set(dirname4(file), date);
+  }
+  if (!folders.size) return;
   print();
-  print(t.copyLeft(days));
+  print(t.copyLeft);
+  for (const [folder, date] of [...folders].slice(0, NAMED)) print(`  ${show(folder)}${Number.isNaN(date.getTime()) ? "" : `, ${t.day(date)}`}`);
+  if (folders.size > NAMED) print(`  ${t.more(folders.size - NAMED)}`);
+  print(t.copyErase);
+}
+var NAMED = 5;
+async function findAbove(path) {
+  if (path === homedir() || !(await stat3(path).catch(() => null))?.isDirectory()) return null;
+  for (const folder of [dirname4(path), dirname4(dirname4(path))]) {
+    if (folder === homedir() || folder === dirname4(folder)) return null;
+    const names = (await readdir3(folder, { withFileTypes: true }).catch(() => [])).filter((entry) => entry.isFile() && isEnvFile(entry.name)).map(({ name }) => name);
+    if (names.length) return { folder, names: names.sort() };
+  }
+  return null;
 }
 async function scan(paths, context, everywhere) {
   const { print } = context;
@@ -1547,6 +1663,10 @@ async function scan(paths, context, everywhere) {
   const count = (pick) => new Set(plans.flatMap(pick).map(({ value }) => value)).size;
   print();
   print(t.summary(plans.length, count((p) => p.ready), count((p) => p.needsCode)));
+  if (!everywhere && plans.every((plan) => !plan.protectedKeys && ![plan.ready, plan.needsCode, plan.kept, plan.inApp, plan.exposed].some((list) => list.length))) {
+    const above = (await Promise.all(paths.map(findAbove))).find(Boolean);
+    if (above) print(t.lookAbove(above.names.map(named).join(", "), show(above.folder)));
+  }
   print(t.untouched);
   await remind(context);
 }
@@ -1562,6 +1682,15 @@ async function keepPrivate(folder, name, content) {
   const path = join4(folder, name);
   await writeFile2(path, content, { mode: 384, flag: "wx" });
   return path;
+}
+async function findCopies(files, done) {
+  const beside = await Promise.all([...new Set(done.map(({ plan }) => dirname4(plan.file)))].map(async (folder) => (await readdir3(folder, { withFileTypes: true }).catch(() => [])).filter((entry) => entry.isFile() && /^\.(env|dev\.vars)/.test(entry.name)).map(({ name }) => join4(folder, name))));
+  const values = done.flatMap(({ keys }) => keys.map(({ value }) => value));
+  const holds = await Promise.all([.../* @__PURE__ */ new Set([...files, ...beside.flat()])].sort().map(async (file) => {
+    const text = await readFile4(file, "utf8").catch(() => "");
+    return values.some((value) => text.includes(value)) ? [file] : [];
+  }));
+  return holds.flat();
 }
 var stamp = () => (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
 async function protect(paths, { all, agent }, context) {
@@ -1629,21 +1758,43 @@ ${file.text}`);
     }
   });
   if (!done.length) throw new Stop(t.noneDone);
+  const protectedKeys = done.flatMap(({ keys }) => keys);
   print();
-  print(t.done(done.reduce((sum, { keys }) => sum + keys.length, 0), done.length));
+  print(t.done(protectedKeys.length, done.length));
   const manual = done.flatMap(({ plan, keys }) => keys.filter((key) => plan.needsCode.includes(key)).map((key) => ({ plan, key })));
   if (manual.length) {
     print();
     print(t.codeToDo);
-    for (const { plan, key } of manual) print(`  ${show(dirname4(plan.file))} \xB7 ${key.name} : ${t.codeChange(key)}${where(plan, key)}`);
+    const changes = /* @__PURE__ */ new Set();
+    for (const { plan, key } of manual) {
+      const start = `  ${show(dirname4(plan.file))} \xB7 ${key.name} : `;
+      const { command } = key;
+      if (key.written || !command?.address) changes.add(`${start}${t.codeChange(key)}${where(plan, key)}`);
+      if (command) changes.add(`${start}${command.address ? t.passLine(command.name, `${command.address.name}=${command.address.value}`) : t.commandStops(command.name)}${where(plan, command)}`);
+    }
+    for (const change of changes) print(change);
+  }
+  if (protectedKeys.some(({ command }) => command?.address)) {
+    print();
+    print(t.noSiteFiles);
   }
   print();
   print(t.afterwards);
-  t.after(show(backups)).forEach((step, i) => print(`  ${i + 1}. ${step}`));
+  t.after(show(backups), manual.length > 0).forEach((step, i) => print(`  ${i + 1}. ${step}`));
+  const copies = await findCopies(plans.map(({ file }) => file), done);
+  if (copies.length) {
+    print();
+    print(t.copiesElsewhere);
+    for (const file of copies) print(`  ${show(file)}`);
+  }
+  const owners = /* @__PURE__ */ new Map();
+  for (const { plan, keys } of done) for (const { value } of keys) owners.set(value, (owners.get(value) ?? /* @__PURE__ */ new Set()).add(dirname4(plan.file)));
+  print();
+  print(t.gained([...owners.values()].some(({ size }) => size > 1)));
 }
 function added(plan, keys, text) {
   const present = new Set(parseEnv(text).map(({ name }) => name));
-  return keys.some((key) => plan.ready.includes(key)) ? plan.added.filter(({ name }) => !present.has(name)) : [];
+  return plan.added.filter(({ name, service }) => !present.has(name) && keys.some((key) => key.service === service));
 }
 var BATCH = 10;
 var isLost = (error) => error instanceof ApiError && (error.code === "offline" || error.status >= 500);
@@ -1771,11 +1922,11 @@ async function undo(paths, context) {
       const variables = parseEnv(file.text);
       const names = new Set(back.map(({ name }) => name));
       const staying = new Set(variables.filter(({ name }) => !names.has(name)).map(({ value }) => parseVirtualKey(value)));
-      const added2 = (service) => (addresses[service] ?? []).map(({ name }) => name).filter((name) => !real.has(name) && variables.some((variable) => variable.name === name && variable.value.startsWith(PROXY)));
+      const added2 = (service) => [...(addresses[service] ?? []).map(({ name }) => name), commandLines[service]?.address?.name ?? ""].filter((name) => !real.has(name) && variables.some((variable) => variable.name === name && variable.value.startsWith(PROXY)));
       const lines = new Set(back.flatMap(({ service }) => staying.has(service) ? [] : added2(service)));
       await file.save((text) => removeVariables(rewriteEnv(text, ({ name, value }) => parseVirtualKey(value) ? real.get(name) : void 0), lines));
       returned += back.length;
-      code.push(...back.filter(({ service }) => !added2(service).length).map((key) => ({ ...key, file: backup.file })));
+      code.push(...back.filter(({ service }) => commandLines[service] || !added2(service).length).map((key) => ({ ...key, file: backup.file })));
       await rm2(backup.path);
     } finally {
       await file.discard();

@@ -9,6 +9,7 @@ Published by MonTatoueur SAS, France. This repository exists so that you, or you
 - `scan` looks for keys and shows their names. It changes nothing and sends nothing.
 - `protect` shows a code. Nothing else leaves your computer until you type that code in FendKey. Then your real keys go to your vault, on our servers, where they are encrypted.
 - Your projects then send their requests through `proxy.fendkey.com`, which adds the real key. So we see your keys in passing.
+- A site already online keeps its real keys and keeps working: nothing changes there until you decide to move it.
 - A copy of your files as they were, real keys included, stays in `~/.fendkey` until you run `clean`. `undo` puts everything back.
 
 All that it reads, sends and changes: https://fendkey.com/tool/ (in French: https://fendkey.com/fr/outil/)
@@ -27,7 +28,7 @@ FendKey is new, and no outside firm has audited it yet.
 These are the files that `npx` runs. To check it:
 
 ```sh
-curl -s https://fendkey.com/cli-1.3.0.tgz | tar -xzO package/fendkey.mjs | diff - fendkey.mjs && echo same
+curl -s https://fendkey.com/cli-1.4.0.tgz | tar -xzO package/fendkey.mjs | diff - fendkey.mjs && echo same
 ```
 
 The servers and the apps of FendKey are not in this repository.
@@ -37,7 +38,7 @@ The servers and the apps of FendKey are not in this repository.
 In the folder of a project, with Node.js 20 or later:
 
 ```sh
-npx -y https://fendkey.com/cli-1.3.0.tgz scan .
+npx -y https://fendkey.com/cli-1.4.0.tgz scan .
 ```
 
 ## A security problem
