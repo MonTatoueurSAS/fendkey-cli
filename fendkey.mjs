@@ -544,6 +544,8 @@ var catalogue = {
     label: "Cloudflare",
     category: "cloud",
     origin: "https://api.cloudflare.com",
+    // The time that a slow connection takes to send the files of a site counts too.
+    slow: true,
     secrets: /^((POST|PUT) \/client\/v4\/(user|accounts\/[^/]+)\/tokens|POST .*\/(access\/service_tokens|r2\/temp-access-credentials|stream\/keys)|GET .*\/(cfd_tunnel|warp_connector)\/[^/]+\/token|\w+ .*\/(challenges\/widgets|images\/v1\/keys))(\/|$)/i
   }),
   // Management API only. A project's own data has its own address: see `supabaseProject`.
@@ -716,7 +718,7 @@ function plugOf(service, custom = null) {
 }
 
 // ../../packages/core/src/prompt.ts
-var CLI_VERSION = "1.4.0";
+var CLI_VERSION = "1.5.0";
 var COMMAND = `npx -y https://fendkey.com/cli-${CLI_VERSION}.tgz`;
 var TOOL_PAGE = { fr: "https://fendkey.com/fr/outil/", en: "https://fendkey.com/tool/" };
 var TOOL_CODE = "https://fendkey.com/cli-source.txt";
@@ -800,7 +802,7 @@ ${rows.join("\n")}
 
 Command lines read the same keys, and most only talk to their own service:
 
-- Wrangler needs \`${commandLines.cloudflare.address.name}=${commandLines.cloudflare.address.value}\` beside the key. It cannot send the files of a site (Pages, or a Worker with assets) with a FendKey key: that takes the real one.
+- Wrangler needs \`${commandLines.cloudflare.address.name}=${commandLines.cloudflare.address.value}\` beside the key. Deploys work too, with the files of a site (Pages, or a Worker with assets).
 - ${Object.values(commandLines).filter(({ address }) => !address).map(({ command }) => `\`${command}\``).join(", ")}: they do not work with a FendKey key. Call the API of the service instead, or ask the owner.
 
 Requests go over HTTPS, from a server or a computer. Streamed answers work. WebSockets do not, nor do calls from a web page.
@@ -1174,9 +1176,6 @@ var MAX_BYTES = 5e5;
 var MAX_LINE = 2e3;
 var JS_IMPORT = /(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"'\n]+)["']/g;
 var PYTHON_IMPORT = /^\s*(?:from|import)\s+([\w.]+)/gm;
-var SITE_SETTINGS = /^\s*\[(?:[\w.-]+\.)?(?:assets|site)\]|^\s*(?:assets|site)\s*=|pages_build_output_dir|"(?:assets|site)"\s*:/m;
-var SITE_COMMAND = /\bwrangler(?:@[^\s"'`]+)?["'`]?[\s,]+["'`]?pages\b|\bwrangler\b[^\n]{0,300}--(?:assets|site)\b/;
-var SITE_FRAMEWORK = /"(?:nuxt|nitro|nitropack|vinext|@(?:opennextjs|astrojs|react-router|remix-run)\/cloudflare|@cloudflare\/(?:vite-plugin|next-on-pages|kv-asset-handler)|@sveltejs\/adapter-cloudflare(?:-workers)?)"\s*:/;
 var launch = (command) => new RegExp(
   `(?:^\\s*|["'\`]|[;&|(]\\s*|=\\S{0,200}\\s+|\\b(?:npx|bunx|exec|dlx|yarn|pnpm|sudo|then|do)\\b[^\\n;&|]{0,40}?[\\s"'\`])(?:[^\\s"'\`]{0,200}/)?${command}(?:@[^\\s"'\`]{1,40})?(?:["'\`]\\s*,|\\s+(?!(?:as|in|is|of|and|or|if|else|from|instanceof)\\b)[a-z-])`
 );
@@ -1217,10 +1216,7 @@ async function readProject(envFile) {
       const places = lines(command, (line) => line.length <= MAX_LINE && pattern.test(line));
       return command === "wrangler" ? [...places, ...settings.map(({ file }) => ({ file, line: 1 }))] : places;
     },
-    wrangler: {
-      beside: settings.some(({ file }) => dirname2(file) === dirname2(envFile)),
-      sendsFiles: settings.some(({ text }) => SITE_SETTINGS.test(text)) || sources.some(({ file, text }) => SITE_COMMAND.test(text) || basename2(file) === "package.json" && SITE_FRAMEWORK.test(text))
-    }
+    besideWrangler: settings.some(({ file }) => dirname2(file) === dirname2(envFile))
   };
 }
 
@@ -1290,10 +1286,10 @@ function planFile(file, text, project) {
     if (line && runs.length && (isRead || named2.some(({ file: script }) => runs.some((place) => place.file === script)))) {
       found.command = { name: line.command, address: line.address, places: runs };
       const inCode = found.written || named2.some(isSource);
-      if (line.address ? project.wrangler.sendsFiles : !inCode) plan.kept.push(found);
+      if (!line.address && !inCode) plan.kept.push(found);
       else if (!line.address || !isFree(line.address)) plan.needsCode.push(found);
       else {
-        const alone = isRead && project.complete && !inCode && project.wrangler.beside && /^\.env(\.local)?$/.test(basename3(file));
+        const alone = isRead && project.complete && !inCode && project.besideWrangler && /^\.env(\.local)?$/.test(basename3(file));
         (alone ? plan.ready : plan.needsCode).push(found);
         if (isRead) add([line.address]);
       }
@@ -1372,7 +1368,6 @@ Sans dossier, FendKey cherche dans tout ton dossier personnel. Aucune valeur n\u
   needsCode: "une adresse \xE0 changer dans le code",
   needsLine: (command) => `une ligne \xE0 donner aussi \xE0 ${command}`,
   commandStops: (command) => `la commande ${command} ne marche qu\u2019avec la vraie cl\xE9 : avec la cl\xE9 FendKey, elle s\u2019arr\xEAtera`,
-  keptForSite: "laiss\xE9e telle quelle : Wrangler envoie ici les fichiers d\u2019un site, et il lui faut la vraie cl\xE9 pour \xE7a",
   keptForCommand: (command) => `laiss\xE9e telle quelle : la commande ${command} ne marche qu\u2019avec la vraie cl\xE9`,
   inApp: "\xE0 ajouter depuis l\u2019app",
   exposed: "visible par tous dans ton site ou ton app : \xE0 remplacer chez le fournisseur",
@@ -1402,7 +1397,6 @@ Sans dossier, FendKey cherche dans tout ton dossier personnel. Aucune valeur n\u
     return service === "stripe" ? `${change} (en JavaScript : new Stripe(cl\xE9, { host: "${new URL(to).host}" }))` : change;
   },
   passLine: (command, line) => `${command} a besoin de la ligne ${line}. Le script qui lui donne la cl\xE9 doit la lui donner aussi`,
-  noSiteFiles: "Wrangler ne peut pas envoyer les fichiers d\u2019un site (Pages, ou un Worker avec des fichiers) avec une cl\xE9 FendKey. Pour \xE7a, il lui faut la vraie cl\xE9.",
   afterwards: "Ensuite :",
   after: (backups, codeChanged) => [
     "Relance chaque projet et v\xE9rifie qu\u2019il r\xE9pond.",
@@ -1487,7 +1481,6 @@ Without a folder, FendKey looks in your whole home folder. No value is ever show
   needsCode: "an address to change in the code",
   needsLine: (command) => `a line to give to ${command} too`,
   commandStops: (command) => `the ${command} command only works with the real key: with the FendKey key, it will stop`,
-  keptForSite: "left as it is: Wrangler sends the files of a site here, and needs the real key for that",
   keptForCommand: (command) => `left as it is: the ${command} command only works with the real key`,
   inApp: "to add from the app",
   exposed: "visible to everyone in your site or app: replace it at the provider",
@@ -1517,7 +1510,6 @@ Without a folder, FendKey looks in your whole home folder. No value is ever show
     return service === "stripe" ? `${change} (in JavaScript: new Stripe(key, { host: "${new URL(to).host}" }))` : change;
   },
   passLine: (command, line) => `${command} needs the line ${line}. The script that gives it the key must give it that line too`,
-  noSiteFiles: "Wrangler cannot send the files of a site (Pages, or a Worker with assets) with a FendKey key. For that, it needs the real key.",
   afterwards: "Next:",
   after: (backups, codeChanged) => [
     "Start each project again and check that it answers.",
@@ -1620,7 +1612,7 @@ function report(plans, { print }) {
       print(`  ~ ${key.name}  ${labelOf(key)}, ${inCode ? t.needsCode + where(plan, key) : t.needsLine(key.command.name) + where(plan, key.command)}`);
       if (key.command && !key.command.address) print(`    ${t.commandStops(key.command.name)}${where(plan, key.command)}`);
     }
-    for (const key of kept) print(`  = ${key.name}  ${labelOf(key)}, ${key.command.address ? t.keptForSite : t.keptForCommand(key.command.name)}${where(plan, key.command)}`);
+    for (const key of kept) print(`  = ${key.name}  ${labelOf(key)}, ${t.keptForCommand(key.command.name)}${where(plan, key.command)}`);
     for (const key of inApp) print(`  \u2192 ${key.name}  ${labelOf(key)}, ${t.inApp}`);
     for (const { name } of exposed) print(`  ! ${name}  ${t.exposed}`);
     if (protectedKeys) print(`  \u25CF ${t.alreadyDone(protectedKeys)}`);
@@ -1758,9 +1750,8 @@ ${file.text}`);
     }
   });
   if (!done.length) throw new Stop(t.noneDone);
-  const protectedKeys = done.flatMap(({ keys }) => keys);
   print();
-  print(t.done(protectedKeys.length, done.length));
+  print(t.done(done.flatMap(({ keys }) => keys).length, done.length));
   const manual = done.flatMap(({ plan, keys }) => keys.filter((key) => plan.needsCode.includes(key)).map((key) => ({ plan, key })));
   if (manual.length) {
     print();
@@ -1773,10 +1764,6 @@ ${file.text}`);
       if (command) changes.add(`${start}${command.address ? t.passLine(command.name, `${command.address.name}=${command.address.value}`) : t.commandStops(command.name)}${where(plan, command)}`);
     }
     for (const change of changes) print(change);
-  }
-  if (protectedKeys.some(({ command }) => command?.address)) {
-    print();
-    print(t.noSiteFiles);
   }
   print();
   print(t.afterwards);

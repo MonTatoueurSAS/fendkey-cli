@@ -28,7 +28,7 @@ FendKey is new, and no outside firm has audited it yet.
 These are the files that `npx` runs. To check it:
 
 ```sh
-curl -s https://fendkey.com/cli-1.4.0.tgz | tar -xzO package/fendkey.mjs | diff - fendkey.mjs && echo same
+curl -s https://fendkey.com/cli-1.5.0.tgz | tar -xzO package/fendkey.mjs | diff - fendkey.mjs && echo same
 ```
 
 The servers and the apps of FendKey are not in this repository.
@@ -38,7 +38,7 @@ The servers and the apps of FendKey are not in this repository.
 In the folder of a project, with Node.js 20 or later:
 
 ```sh
-npx -y https://fendkey.com/cli-1.4.0.tgz scan .
+npx -y https://fendkey.com/cli-1.5.0.tgz scan .
 ```
 
 ## A security problem
